@@ -8,32 +8,48 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 class NetworkManager(context: Context) {
     private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
 
-    val isConnected: Flow<Boolean> = callbackFlow {
+    val isConnected = defaultNetworkCapabilities().map { capabilities ->
+        capabilities?.isConnectedToInternet() ?: false
+    }.distinctUntilChanged()
+
+    val isWifiConnected = defaultNetworkCapabilities().map { capabilities ->
+        capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ?: false
+    }.distinctUntilChanged()
+
+    private fun defaultNetworkCapabilities(): Flow<NetworkCapabilities?> = callbackFlow {
+        var currentActiveNetwork: Network? = connectivityManager.activeNetwork
+
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                trySend(capabilities.isConnectedToInternet())
+                currentActiveNetwork = network
+
+                trySend(capabilities)
             }
 
             override fun onLost(network: Network) {
-                trySend(false)
+                if (network == currentActiveNetwork) {
+                    currentActiveNetwork = null
+
+                    trySend(null)
+                }
             }
         }
 
-        val isConnected = connectivityManager.activeNetwork
-            ?.let { activeNetwork -> connectivityManager.getNetworkCapabilities(activeNetwork) }
-            ?.isConnectedToInternet()
-            ?: false
+        val networkCapabilities = currentActiveNetwork?.let { currentActiveNetwork ->
+            connectivityManager.getNetworkCapabilities(currentActiveNetwork)
+        }
 
-        trySend(isConnected)
+        trySend(networkCapabilities)
 
         connectivityManager.registerDefaultNetworkCallback(networkCallback)
 
         awaitClose { connectivityManager.unregisterNetworkCallback(networkCallback) }
-    }.distinctUntilChanged()
+    }
 
     private fun NetworkCapabilities.isConnectedToInternet(): Boolean {
         val hasInternetCapability = hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
